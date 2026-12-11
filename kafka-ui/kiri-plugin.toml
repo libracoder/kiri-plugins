@@ -1,7 +1,7 @@
 name = "kafka-ui"
 title = "Kafka UI"
 version = "0.1.0"
-publisher = "acme"
+publisher = "kiri"
 description = "Topics, consumer lag, and topic creation for Kafka containers."
 api = "1"
 homepage = "https://runkiri.com/plugins/kafka-ui"

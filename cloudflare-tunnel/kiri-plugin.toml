@@ -1,37 +1,60 @@
 name = "cloudflare-tunnel"
 title = "Cloudflare Tunnel"
-version = "0.1.0"
-publisher = "cloudflare"
-description = "Adds Cloudflare Tunnel to Share with and manages active tunnels."
+version = "0.2.0"
+publisher = "kiri"
+description = "Expose local containers over Quick or Named Cloudflare Tunnels right from Kiri Share."
 api = "1"
-homepage = "https://runkiri.com/plugins/cloudflare-tunnel"
+homepage = "https://runkiri.com/plugins/"
 screenshots = ["preview.svg"]
-mark = { letters = "CF", colour = "#F38020" , icon = "mark.svg" }
+mark = { letters = "CF", colour = "#F38020", icon = "mark.svg" }
 
 [run]
 wasm = "plugin.wasm"
 memory = "64MB"
 
 [adds]
-share = [{ name = "tunnel", label = "Cloudflare Tunnel" }]
+share = [{ name = "cloudflare", label = "Cloudflare Tunnel", protocols = ["http"], options = ["kind"] }]
 actions = [{ id = "tunnel-port", on = "container", label = "Open Cloudflare Tunnel" }]
 
 [window]
 status = true
 notices = true
 
-[needs]
-containers = "read"
+[account]
+service = "Cloudflare"
+secret = "api_token"
+check = true
 
-[[settings]]
-key = "account_id"
-label = "Account ID"
-help = "Your Cloudflare account identifier."
-type = "text"
-default = "demo-account"
+[[groups]]
+id = "tunnels"
+title = "Tunnels"
+
+[needs]
+containers = "connect"
+events = ["container.stop", "container.remove"]
+sites = ["api.cloudflare.com", "*.argotunnel.com"]
 
 [[settings]]
 key = "api_token"
 label = "API Token"
-help = "Cloudflare Tunnel API token."
+help = "Scoped Cloudflare API token (Tunnel:Edit + DNS:Edit). Stored in OS Keychain."
 type = "secret"
+
+[[settings]]
+key = "kind"
+label = "Tunnel mode"
+help = "Quick uses ephemeral trycloudflare.com URLs. Named uses your Cloudflare domain."
+type = "choice"
+style = "segmented"
+choices = ["quick", "named"]
+default = "quick"
+group = "tunnels"
+
+[[settings]]
+key = "domain"
+label = "Base domain"
+help = "Containers share at <name>.<domain> when using Named Tunnels."
+type = "text"
+default = ""
+group = "tunnels"
+when = { kind = "named" }

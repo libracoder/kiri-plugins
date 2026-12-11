@@ -1,7 +1,7 @@
 name = "trivy-scan"
 title = "Trivy Security"
-version = "0.1.0"
-publisher = "aquasecurity"
+version = "0.2.0"
+publisher = "kiri"
 description = "Scans images for CVEs, adds an Images column, and checks before run."
 api = "1"
 homepage = "https://runkiri.com/plugins/trivy-scan"
@@ -25,7 +25,7 @@ columns = [{ id = "vulns", on = "images", label = "Vulns" }]
 page = { label = "Security", icon = "shieldcheck" }
 
 [needs]
-images = "read"
+images = "scan"
 
 [[settings]]
 key = "severity"

@@ -1,7 +1,7 @@
 name = "coolify-deploy"
 title = "Coolify"
 version = "0.1.0"
-publisher = "coollabs"
+publisher = "kiri"
 description = "Deploy Compose projects to Coolify and manage apps and servers."
 api = "1"
 homepage = "https://runkiri.com/plugins/coolify-deploy"
