@@ -6,7 +6,12 @@
 // trycloudflare.com address. Named tunnels use your API token (a secret
 // setting, read with settings.get) to create a tunnel, its ingress rule and a
 // proxied DNS record on your zone, then run cloudflared with the tunnel's
-// token. Stopping a share removes the DNS record and the tunnel again.
+// token. Stopping a share only stops cloudflared: the tunnel and its DNS record
+// stay in the account, and the next share of the same container port runs the
+// same tunnel again. Removing them made the address fail between shares: a name
+// that goes missing is remembered as missing by browsers and resolvers for up to
+// half an hour, and a record pointed at a new tunnel takes Cloudflare about a
+// minute to follow.
 package main
 
 import (
@@ -97,7 +102,10 @@ type cfErr struct{ msg string }
 
 func (e cfErr) Error() string { return e.msg }
 
-func cf(token, method, path string, body any) (map[string]any, error) {
+// cf is a variable so tests can stand in for Cloudflare.
+var cf = cfCall
+
+func cfCall(token, method, path string, body any) (map[string]any, error) {
 	args := map[string]any{
 		"method":  method,
 		"url":     api + path,
@@ -157,7 +165,12 @@ func findZone(token, domain string) (zone, error) {
 	}
 	z, _ := list[0].(map[string]any)
 	acc, _ := z["account"].(map[string]any)
-	return zone{ID: str(z["id"]), Name: str(z["name"]), AccID: str(acc["id"]), AccName: str(acc["name"])}, nil
+	found := zone{ID: str(z["id"]), Name: str(z["name"]), AccID: str(acc["id"]), AccName: str(acc["name"])}
+	// Its ids go into request paths from here on: only ones shaped like Cloudflare's.
+	if !safeID.MatchString(found.ID) || !safeID.MatchString(found.AccID) {
+		return zone{}, cfErr{"Cloudflare gave an id for " + domain + " that isn't one of its own"}
+	}
+	return found, nil
 }
 
 // ---------- tunnels ----------
@@ -170,9 +183,6 @@ type tunnel struct {
 	Host     string `json:"host"`
 	Target   string `json:"target"`
 	TunnelID string `json:"tunnel_id,omitempty"`
-	DNSID    string `json:"dns_id,omitempty"`
-	ZoneID   string `json:"zone_id,omitempty"`
-	AccID    string `json:"acc_id,omitempty"`
 	Started  int64  `json:"started"`
 	cmd      *exec.Cmd
 	done     chan struct{}
@@ -214,23 +224,43 @@ var (
 	quickURL   = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
 	registered = regexp.MustCompile(`(?i)registered tunnel connection`)
 	dnsLabel   = regexp.MustCompile(`[^a-z0-9-]+`)
+	connector  = regexp.MustCompile(`(?i)Generated Connector ID: ([0-9a-f-]{36})`)
 )
 
+// connectors remembers, for each named tunnel this plugin has run, the ids
+// cloudflared gave its last few connectors here (tunnel id to connector ids, kept
+// in the store). Cloudflare goes on listing a connector for a while after it has
+// stopped; this is how a share tells its own connectors, running or just stopped,
+// from one on another computer.
+var connectors = map[string][]string{}
+
+// ownConnector says whether this plugin ran that connector on that tunnel.
+func ownConnector(mine map[string][]string, tunnelID, connectorID string) bool {
+	for _, c := range mine[tunnelID] {
+		if connectorID != "" && strings.EqualFold(c, connectorID) {
+			return true
+		}
+	}
+	return false
+}
+
 // runConnector starts cloudflared and waits until it has a connection to
-// Cloudflare's edge (and, for Quick tunnels, its address).
-func runConnector(args []string, env []string, wantQuick bool, wait time.Duration) (*exec.Cmd, chan struct{}, string, error) {
+// Cloudflare's edge (and, for Quick tunnels, its address). It also returns the
+// connector id cloudflared says it generated.
+func runConnector(args []string, env []string, wantQuick bool, wait time.Duration) (*exec.Cmd, chan struct{}, string, string, error) {
 	cmd := exec.Command("/usr/local/bin/cloudflared", args...)
 	cmd.Env = append([]string{"HOME=/tmp", "TUNNEL_TRANSPORT_PROTOCOL=auto"}, env...)
 	pr, pw := io.Pipe()
 	cmd.Stderr = pw
 	cmd.Stdout = pw
 	if err := cmd.Start(); err != nil {
-		return nil, nil, "", fmt.Errorf("couldn't start cloudflared: %v", err)
+		return nil, nil, "", "", fmt.Errorf("couldn't start cloudflared: %v", err)
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); pw.Close(); close(done) }()
 	found := make(chan string, 4)
 	up := make(chan struct{}, 1)
+	ids := make(chan string, 1)
 	go func() {
 		sc := bufio.NewScanner(pr)
 		for sc.Scan() {
@@ -239,6 +269,12 @@ func runConnector(args []string, env []string, wantQuick bool, wait time.Duratio
 			if u := quickURL.FindString(line); u != "" && !strings.Contains(line, "api.trycloudflare.com") {
 				select {
 				case found <- u:
+				default:
+				}
+			}
+			if m := connector.FindStringSubmatch(line); m != nil {
+				select {
+				case ids <- strings.ToLower(m[1]):
 				default:
 				}
 			}
@@ -251,22 +287,29 @@ func runConnector(args []string, env []string, wantQuick bool, wait time.Duratio
 		}
 	}()
 	deadline := time.After(wait)
-	addr := ""
+	addr, id := "", ""
 	isUp := false
 	for {
 		if isUp && (!wantQuick || addr != "") {
-			return cmd, done, addr, nil
+			if id == "" {
+				select {
+				case id = <-ids:
+				default:
+				}
+			}
+			return cmd, done, addr, id, nil
 		}
 		select {
 		case u := <-found:
 			addr = u
+		case id = <-ids:
 		case <-up:
 			isUp = true
 		case <-done:
-			return nil, nil, "", errors.New("cloudflared stopped before the tunnel was up (see Activity for its log)")
+			return nil, nil, "", "", errors.New("cloudflared stopped before the tunnel was up (see Activity for its log)")
 		case <-deadline:
 			stopCmd(cmd, done)
-			return nil, nil, "", errors.New("cloudflared didn't connect to Cloudflare in time")
+			return nil, nil, "", "", errors.New("cloudflared didn't connect to Cloudflare in time")
 		}
 	}
 }
@@ -328,7 +371,6 @@ func open(j job) (map[string]any, error) {
 	}
 	t := &tunnel{Name: name, Port: port, Kind: kind, Target: target, Started: time.Now().Unix()}
 	fail := func(err error) (map[string]any, error) {
-		cleanupCloudflare(t)
 		_, _ = host.call("tunnel.stop", map[string]any{"container": name})
 		return nil, err
 	}
@@ -345,54 +387,111 @@ func open(j job) (map[string]any, error) {
 		if err != nil {
 			return fail(err)
 		}
-		t.ZoneID, t.AccID = z.ID, z.AccID
 		label := strings.Trim(dnsLabel.ReplaceAllString(strings.ToLower(fmt.Sprintf("%s-%d", name, port)), "-"), "-")
 		t.Host = label + "." + z.Name
-		if out, err := cf(token, "GET", "/zones/"+z.ID+"/dns_records?name="+url.QueryEscape(t.Host), nil); err == nil {
-			if l, _ := out["result"].([]any); len(l) > 0 {
-				return fail(fmt.Errorf("%s already has a DNS record; remove it or rename the container", t.Host))
-			}
-		}
-		out, err := cf(token, "POST", "/accounts/"+z.AccID+"/cfd_tunnel", map[string]any{"name": "kiri-" + label, "config_src": "cloudflare"})
+		comment := "Kiri share of " + name + ":" + fmt.Sprint(port)
+		found, err := cf(token, "GET", "/zones/"+z.ID+"/dns_records?name="+url.QueryEscape(t.Host), nil)
 		if err != nil {
 			return fail(err)
 		}
-		tr, _ := out["result"].(map[string]any)
-		t.TunnelID = str(tr["id"])
-		tunToken := str(tr["token"])
-		if tunToken == "" {
-			o, err := cf(token, "GET", "/accounts/"+z.AccID+"/cfd_tunnel/"+t.TunnelID+"/token", nil)
+		recID, recTunnel, ok := ownRecord(t.Host, comment, found["result"])
+		if !ok {
+			return fail(errors.New(t.Host + " already has a DNS record that isn't this share's; remove it or rename the container"))
+		}
+		elsewhere := errors.New(t.Host + " is being shared from another computer right now; stop it there first")
+		tunID, busy, err := findTunnel(token, z.AccID, "kiri-"+label, connectors)
+		if err != nil {
+			return fail(err)
+		}
+		if busy {
+			return fail(elsewhere)
+		}
+		// A tunnel of that name is this share's only if the plugin ran it before or its own
+		// record points at it. One made some other way is left alone.
+		if tunID != "" && len(connectors[tunID]) == 0 && recTunnel != tunID {
+			return fail(errors.New("Your Cloudflare account already has a tunnel called kiri-" + label + " that this plugin didn't make; remove it or rename the container"))
+		}
+		for _, other := range tunnels {
+			if tunID != "" && other.TunnelID == tunID {
+				return fail(errors.New(other.Name + " is already being shared at " + t.Host))
+			}
+		}
+		tunToken := ""
+		if tunID == "" {
+			out, err := cf(token, "POST", "/accounts/"+z.AccID+"/cfd_tunnel", map[string]any{"name": "kiri-" + label, "config_src": "cloudflare"})
 			if err != nil {
 				return fail(err)
 			}
-			tunToken = str(o["result"])
+			tr, _ := out["result"].(map[string]any)
+			if tunID = str(tr["id"]); !safeID.MatchString(tunID) {
+				return fail(errors.New("Cloudflare didn't give the new tunnel an id"))
+			}
+			tunToken = str(tr["token"])
+		}
+		t.TunnelID = tunID
+		if tunToken == "" {
+			o, err := cf(token, "GET", "/accounts/"+z.AccID+"/cfd_tunnel/"+tunID+"/token", nil)
+			if err != nil {
+				return fail(err)
+			}
+			if tunToken = str(o["result"]); tunToken == "" {
+				return fail(errors.New("Cloudflare gave no token to run the tunnel with"))
+			}
 		}
 		cfg := map[string]any{"config": map[string]any{"ingress": []any{
 			map[string]any{"hostname": t.Host, "service": target},
 			map[string]any{"service": "http_status:404"},
 		}}}
-		if _, err := cf(token, "PUT", "/accounts/"+z.AccID+"/cfd_tunnel/"+t.TunnelID+"/configurations", cfg); err != nil {
+		if _, err := cf(token, "PUT", "/accounts/"+z.AccID+"/cfd_tunnel/"+tunID+"/configurations", cfg); err != nil {
 			return fail(err)
 		}
-		o, err := cf(token, "POST", "/zones/"+z.ID+"/dns_records", map[string]any{
-			"type": "CNAME", "name": t.Host, "content": t.TunnelID + ".cfargotunnel.com", "proxied": true,
-			"comment": "Kiri share of " + name + ":" + fmt.Sprint(port),
-		})
-		if err != nil {
-			return fail(err)
+		// The record is made once and then left alone: it already points at this tunnel on
+		// every later share. Only a record left pointing at another tunnel is moved.
+		rec := map[string]any{"type": "CNAME", "name": t.Host, "content": tunID + ".cfargotunnel.com", "proxied": true, "comment": comment}
+		switch {
+		case recID == "":
+			o, err := cf(token, "POST", "/zones/"+z.ID+"/dns_records", rec)
+			if err != nil {
+				return fail(err)
+			}
+			made, _ := o["result"].(map[string]any)
+			recID = str(made["id"])
+		case recTunnel != tunID:
+			if _, err := cf(token, "PATCH", "/zones/"+z.ID+"/dns_records/"+recID, rec); err != nil {
+				return fail(err)
+			}
 		}
-		t.DNSID = str(o["result"].(map[string]any)["id"])
-		saveTunnel(t) // so a crash still leaves a record to clean up
-		cmd, done, _, err := runConnector([]string{"tunnel", "--no-autoupdate", "run"}, []string{"TUNNEL_TOKEN=" + tunToken}, false, 40*time.Second)
+		saveTunnel(t)
+		cmd, done, _, conn, err := runConnector([]string{"tunnel", "--no-autoupdate", "run"}, []string{"TUNNEL_TOKEN=" + tunToken}, false, 40*time.Second)
 		if err != nil {
 			delete(tunnels, name)
 			save()
 			return fail(err)
 		}
+		if conn != "" {
+			// The last few: one just stopped is still listed beside the new one for a while.
+			own := append(connectors[tunID], conn)
+			if len(own) > 4 {
+				own = own[len(own)-4:]
+			}
+			connectors[tunID] = own
+			_, _ = host.call("store.set", map[string]any{"key": "connectors", "value": connectors})
+			// Another computer may have started the same share in the same moments: look
+			// again now that this connector is on, and give way if it isn't alone.
+			if _, busy, err := findTunnel(token, z.AccID, "kiri-"+label, connectors); err != nil || busy {
+				stopCmd(cmd, done)
+				delete(tunnels, name)
+				save()
+				if err != nil {
+					return fail(err)
+				}
+				return fail(elsewhere)
+			}
+		}
 		t.cmd, t.done = cmd, done
 		t.URL = "https://" + t.Host
 	} else {
-		cmd, done, addr, err := runConnector([]string{"tunnel", "--no-autoupdate", "--url", target}, nil, true, 45*time.Second)
+		cmd, done, addr, _, err := runConnector([]string{"tunnel", "--no-autoupdate", "--url", target}, nil, true, 45*time.Second)
 		if err != nil {
 			return fail(err)
 		}
@@ -420,34 +519,91 @@ func saveTunnel(t *tunnel) {
 	save()
 }
 
-func cleanupCloudflare(t *tunnel) []string {
-	problems := []string{}
-	if t.TunnelID == "" && t.DNSID == "" {
-		return problems
+// safeID is what an id may be made of: letters, digits and dashes, which covers
+// every id Cloudflare gives out (hex, or a UUID). An id goes into a request path
+// only when it matches, so nothing read back from the API can point a request
+// somewhere else.
+var safeID = regexp.MustCompile(`^[0-9A-Za-z-]{8,64}$`)
+
+// ownRecord reads the DNS records Cloudflare lists for a share's host. No record:
+// the way is clear (ok, no id). One record that is plainly this share's (a CNAME
+// for this host with the comment the plugin writes, pointing at a tunnel): ok,
+// with its id and that tunnel's. Anything else, or anything unreadable, isn't ours
+// to touch (not ok).
+func ownRecord(host, comment string, result any) (id, tunnelID string, ok bool) {
+	records, isList := result.([]any)
+	if !isList || len(records) > 1 {
+		return "", "", false
 	}
-	token := secret()
-	if token == "" {
-		return append(problems, "no API token to remove the Cloudflare tunnel and DNS record")
+	if len(records) == 0 {
+		return "", "", true
 	}
-	if t.DNSID != "" && t.ZoneID != "" {
-		if _, err := cf(token, "DELETE", "/zones/"+t.ZoneID+"/dns_records/"+t.DNSID, nil); err != nil {
-			problems = append(problems, err.Error())
-		}
+	r, _ := records[0].(map[string]any)
+	content := strings.ToLower(str(r["content"]))
+	tunnelID = strings.TrimSuffix(content, ".cfargotunnel.com")
+	if str(r["type"]) != "CNAME" || str(r["comment"]) != comment || !strings.EqualFold(str(r["name"]), host) ||
+		!strings.HasSuffix(content, ".cfargotunnel.com") || !safeID.MatchString(tunnelID) || !safeID.MatchString(str(r["id"])) {
+		return "", "", false
 	}
-	if t.TunnelID != "" && t.AccID != "" {
-		var last error
-		for i := 0; i < 5; i++ {
-			_, _ = cf(token, "DELETE", "/accounts/"+t.AccID+"/cfd_tunnel/"+t.TunnelID+"/connections", nil)
-			if _, last = cf(token, "DELETE", "/accounts/"+t.AccID+"/cfd_tunnel/"+t.TunnelID, nil); last == nil {
-				break
+	return str(r["id"]), tunnelID, true
+}
+
+// findTunnel looks for the tunnel an earlier share of the same container port
+// made, by its name. id is "" when there is none. busy says a connector that isn't
+// one of this plugin's own (mine: tunnel id to connector ids) is on it, so it is
+// being shared from another computer; Cloudflare lists a stopped connector for a
+// while, and the plugin's own is no reason to refuse. A status it doesn't know, or
+// more than one tunnel of that name, is an error: the share is refused.
+func findTunnel(token, accID, name string, mine map[string][]string) (id string, busy bool, err error) {
+	out, err := cf(token, "GET", "/accounts/"+accID+"/cfd_tunnel?is_deleted=false&name="+url.QueryEscape(name), nil)
+	if err != nil {
+		return "", false, err
+	}
+	list, isList := out["result"].([]any)
+	if !isList {
+		return "", false, errors.New("Cloudflare didn't say whether the tunnel " + name + " exists")
+	}
+	var tun map[string]any
+	for _, v := range list {
+		if m, _ := v.(map[string]any); str(m["name"]) == name && m["deleted_at"] == nil {
+			if tun != nil {
+				return "", false, errors.New("Cloudflare has more than one tunnel called " + name + "; remove the extra ones")
 			}
-			time.Sleep(2 * time.Second)
-		}
-		if last != nil {
-			problems = append(problems, last.Error())
+			tun = m
 		}
 	}
-	return problems
+	if tun == nil {
+		return "", false, nil
+	}
+	if id = strings.ToLower(str(tun["id"])); !safeID.MatchString(id) {
+		return "", false, errors.New("Cloudflare gave the tunnel " + name + " an id that isn't one of its own")
+	}
+	// The list of connectors may be left out (Cloudflare marks it as on its way out); the
+	// status then decides alone. A list that is there must read as one.
+	conns, isList := tun["connections"].([]any)
+	if tun["connections"] != nil && !isList {
+		return "", false, errors.New("Cloudflare didn't say what is connected to the tunnel " + name)
+	}
+	others := false
+	for _, v := range conns {
+		c, _ := v.(map[string]any)
+		if !ownConnector(mine, id, str(c["client_id"])) {
+			others = true
+		}
+	}
+	st := str(tun["status"])
+	if st != "healthy" && st != "degraded" && st != "inactive" && st != "down" {
+		return "", false, errors.New("Cloudflare gave the tunnel " + name + " a status this plugin doesn't know: " + st)
+	}
+	switch {
+	case others:
+		return id, true, nil
+	case st == "healthy" || st == "degraded":
+		// Up, and every connector listed is this plugin's stopped one (none listed: can't tell whose).
+		return id, len(conns) == 0, nil
+	default:
+		return id, false, nil
+	}
 }
 
 func closeShare(name string) (map[string]any, error) {
@@ -457,32 +613,44 @@ func closeShare(name string) (map[string]any, error) {
 		return map[string]any{"refresh": true}, nil
 	}
 	stopCmd(t.cmd, t.done)
-	problems := cleanupCloudflare(t)
 	delete(tunnels, name)
 	save()
 	_, _ = host.call("tunnel.stop", map[string]any{"container": name})
 	status()
-	if len(problems) > 0 {
-		return map[string]any{"refresh": true, "toast": map[string]any{"text": "Stopped sharing " + name + ", but: " + strings.Join(problems, "; "), "tone": "warning"}}, nil
-	}
 	return map[string]any{"refresh": true, "toast": map[string]any{"text": "Stopped sharing " + name, "tone": "good"}}, nil
 }
 
-// cleanupLeftovers removes Cloudflare tunnels and DNS records left by a
-// previous run of the plugin (Kiri quit or the plugin was restarted).
+// cleanupLeftovers ends, on Kiri's side, the shares a previous run of the plugin
+// left as live (Kiri quit or the plugin was restarted): their connectors died
+// with it. Nothing at Cloudflare changes.
 func cleanupLeftovers() {
+	if c, err := host.call("store.get", map[string]any{"key": "connectors"}); err == nil {
+		cm, _ := c.(map[string]any)
+		saved, _ := cm["value"].(map[string]any)
+		for k, v := range saved {
+			ids, _ := v.([]any)
+			for _, c := range ids {
+				if safeID.MatchString(k) && str(c) != "" {
+					connectors[k] = append(connectors[k], str(c))
+				}
+			}
+		}
+	}
 	res, err := host.call("store.get", map[string]any{"key": "tunnels"})
 	if err != nil {
 		return
 	}
-	b, _ := json.Marshal(res)
+	// Kiri answers store.get with {"value": …}.
+	m, _ := res.(map[string]any)
+	b, _ := json.Marshal(m["value"])
 	var old []*tunnel
 	if json.Unmarshal(b, &old) != nil || len(old) == 0 {
 		return
 	}
 	for _, t := range old {
-		cleanupCloudflare(t)
-		_, _ = host.call("tunnel.stop", map[string]any{"container": t.Name})
+		if t != nil {
+			_, _ = host.call("tunnel.stop", map[string]any{"container": t.Name})
+		}
 	}
 	save()
 }
@@ -567,6 +735,10 @@ func handle(j job) (any, error) {
 		name := strings.TrimPrefix(str(j.Target["name"]), "/")
 		if kind == "named" && str(j.Settings["domain"]) != "" {
 			return map[string]any{"url": fmt.Sprintf("https://%s-%d.%s", name, targetPort(j), str(j.Settings["domain"])), "note": "Your domain, through your Cloudflare account"}, nil
+		}
+		// Kiri greys out a choice whose preview says ok: false, with this note as the reason.
+		if kind == "named" {
+			return map[string]any{"ok": false, "note": "Set a domain in Cloudflare Tunnel's settings first"}, nil
 		}
 		return map[string]any{"url": "https://….trycloudflare.com", "note": "No account needed · a new address each time"}, nil
 	case "share.open":

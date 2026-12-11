@@ -16,7 +16,7 @@ memory = "512MB"
 while = "on"
 
 [adds]
-share = [{ name = "cloudflare", label = "Cloudflare Tunnel", protocols = ["http"], options = ["kind"] }]
+share = [{ name = "cloudflare", label = "Cloudflare", protocols = ["http"], options = ["kind"], flag = "cf" }]
 actions = [{ id = "quick-tunnel", on = "container", label = "Quick Cloudflare tunnel" }]
 
 [window]
@@ -45,7 +45,7 @@ type = "secret"
 
 [[settings]]
 key = "kind"
-label = "Tunnel type"
+label = "Tunnel"
 help = "Quick needs no account; its address changes each time. Named uses your own domain."
 type = "choice"
 style = "segmented"
