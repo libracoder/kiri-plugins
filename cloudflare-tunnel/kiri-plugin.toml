@@ -1,20 +1,23 @@
 name = "cloudflare-tunnel"
 title = "Cloudflare Tunnel"
-version = "0.2.0"
+version = "0.3.0"
 publisher = "kiri"
-description = "Expose local containers over Quick or Named Cloudflare Tunnels right from Kiri Share."
+description = "Share container ports on a Cloudflare Tunnel: a Quick trycloudflare.com address, or your own domain with a Named tunnel."
 api = "1"
 homepage = "https://runkiri.com/plugins/"
 screenshots = ["preview.svg"]
 mark = { letters = "CF", colour = "#F38020", icon = "mark.svg" }
 
+# A container, because the tunnel connector (cloudflared) is a process that
+# runs while a share is live. Kiri gives Share providers scoped networking.
 [run]
-wasm = "plugin.wasm"
-memory = "64MB"
+image = "Dockerfile"
+memory = "512MB"
+while = "on"
 
 [adds]
-share = [{ name = "cloudflare", label = "Cloudflare Tunnel", protocols = ["http"], options = ["kind"] }]
-actions = [{ id = "tunnel-port", on = "container", label = "Open Cloudflare Tunnel" }]
+share = [{ name = "cloudflare", label = "Cloudflare", protocols = ["http"], options = ["kind"], flag = "cf" }]
+actions = [{ id = "quick-tunnel", on = "container", label = "Quick Cloudflare tunnel" }]
 
 [window]
 status = true
@@ -31,19 +34,19 @@ title = "Tunnels"
 
 [needs]
 containers = "connect"
-events = ["container.stop", "container.remove"]
-sites = ["api.cloudflare.com", "*.argotunnel.com"]
+events = ["container.stopped", "container.removed"]
+sites = ["api.cloudflare.com"]
 
 [[settings]]
 key = "api_token"
-label = "API Token"
-help = "Scoped Cloudflare API token (Tunnel:Edit + DNS:Edit). Stored in OS Keychain."
+label = "API token"
+help = "For Named tunnels. Needs Cloudflare Tunnel: Edit, and DNS: Edit and Zone: Read on your domain."
 type = "secret"
 
 [[settings]]
 key = "kind"
-label = "Tunnel mode"
-help = "Quick uses ephemeral trycloudflare.com URLs. Named uses your Cloudflare domain."
+label = "Tunnel"
+help = "Quick needs no account; its address changes each time. Named uses your own domain."
 type = "choice"
 style = "segmented"
 choices = ["quick", "named"]
@@ -52,8 +55,8 @@ group = "tunnels"
 
 [[settings]]
 key = "domain"
-label = "Base domain"
-help = "Containers share at <name>.<domain> when using Named Tunnels."
+label = "Domain"
+help = "A zone in your Cloudflare account. Containers share at <container>-<port>.<domain>."
 type = "text"
 default = ""
 group = "tunnels"
