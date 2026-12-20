@@ -19,6 +19,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed")
 	case "usage":
 		fmt.Fprintln(os.Stderr, "Provided Tunnel token is not valid.\nSee 'cloudflared tunnel run --help'.")
+	case "long line":
+		fmt.Fprintln(os.Stderr, strings.Repeat("x", 200_000)+"\nthe real reason")
 	}
 	os.Exit(1)
 }
@@ -43,6 +45,12 @@ func runFake(t *testing.T, how string) string {
 	case <-time.After(20 * time.Second):
 		t.Fatal("runConnector never returned")
 		return ""
+	}
+}
+
+func TestALineTooLongToReadDoesNotHangTheShare(t *testing.T) {
+	if got := runFake(t, "long line"); got != "cloudflared: the real reason" {
+		t.Errorf("got %q", got)
 	}
 }
 

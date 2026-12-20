@@ -285,9 +285,19 @@ func runConnector(args []string, env []string, wantQuick bool, wait time.Duratio
 	read := make(chan struct{}) // closed when cloudflared's output has been read to its end
 	go func() {
 		defer close(read)
-		sc := bufio.NewScanner(pr)
-		for sc.Scan() {
-			line := sc.Text()
+		// Only the start of a very long line is kept: a Scanner would stop there,
+		// and cloudflared would wait forever for the rest to be read.
+		r := bufio.NewReader(pr)
+		for rest := false; ; {
+			start, more, err := r.ReadLine()
+			if err != nil {
+				return
+			}
+			skip := rest
+			if rest = more; skip {
+				continue
+			}
+			line := string(start)
 			logf("cloudflared: %s", line)
 			if strings.TrimSpace(line) != "" && !strings.Contains(line, " INF ") && !strings.HasPrefix(line, "See 'cloudflared") {
 				last = line
