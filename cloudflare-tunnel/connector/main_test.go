@@ -1,9 +1,59 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
+
+// The test program stands in for cloudflared when a test starts it as one.
+func TestMain(m *testing.M) {
+	switch os.Getenv("FAKE_CLOUDFLARED") {
+	case "":
+		os.Exit(m.Run())
+	case "refused":
+		fmt.Fprintln(os.Stderr, "2026-12-15T05:41:48Z INF Requesting new quick Tunnel on trycloudflare.com...")
+		fmt.Fprintln(os.Stderr, "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed")
+	case "usage":
+		fmt.Fprintln(os.Stderr, "Provided Tunnel token is not valid.\nSee 'cloudflared tunnel run --help'.")
+	}
+	os.Exit(1)
+}
+
+// runFake runs the stand-in and gives the error of a tunnel that never came up.
+func runFake(t *testing.T, how string) string {
+	t.Helper()
+	old := cloudflared
+	cloudflared = os.Args[0]
+	defer func() { cloudflared = old }()
+	failed := make(chan error, 1)
+	go func() {
+		_, _, _, _, err := runConnector(nil, []string{"FAKE_CLOUDFLARED=" + how}, true, 10*time.Second)
+		failed <- err
+	}()
+	select {
+	case err := <-failed:
+		if err == nil {
+			t.Fatal("a tunnel that never came up gave no error")
+		}
+		return err.Error()
+	case <-time.After(20 * time.Second):
+		t.Fatal("runConnector never returned")
+		return ""
+	}
+}
+
+func TestAFailedShareSaysWhy(t *testing.T) {
+	if got := runFake(t, "refused"); !strings.Contains(got, "too many requests") || utf8.RuneCountInString(got) > 120 {
+		t.Errorf("got %q", got)
+	}
+	if got := runFake(t, "usage"); got != "cloudflared: Provided Tunnel token is not valid." {
+		t.Errorf("got %q", got)
+	}
+}
 
 const (
 	tunID = "0a1b2c3d-1111-2222-3333-444455556666"
@@ -212,5 +262,18 @@ func TestOwnConnectorMatchesAnyRemembered(t *testing.T) {
 	}
 	if ownConnector(mine, tunID, "") || ownConnector(mine, tunID, "44444444-aaaa-bbbb-cccc-000000000004") || ownConnector(mine, "another-tunnel", myConn) {
 		t.Error("a connector it never ran is taken as its own")
+	}
+}
+
+func TestWhyCloudflaredStopped(t *testing.T) {
+	for last, want := range map[string]string{
+		"quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed": "too many requests",
+		"2026-12-15T05:41:54Z ERR Unauthorized: Invalid tunnel secret":                         "cloudflared: Unauthorized: Invalid tunnel secret",
+		"":                        "see Activity",
+		strings.Repeat("é", 5000): "…",
+	} {
+		if got := whyStopped(last).Error(); !strings.Contains(got, want) || utf8.RuneCountInString(got) > 320 {
+			t.Errorf("%q: got %q, want it to say %q", last, got, want)
+		}
 	}
 }

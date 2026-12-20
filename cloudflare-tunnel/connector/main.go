@@ -224,6 +224,7 @@ var (
 	quickURL   = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
 	registered = regexp.MustCompile(`(?i)registered tunnel connection`)
 	dnsLabel   = regexp.MustCompile(`[^a-z0-9-]+`)
+	logPrefix  = regexp.MustCompile(`^\S+Z [A-Z]{3} `) // cloudflared's time and level
 	connector  = regexp.MustCompile(`(?i)Generated Connector ID: ([0-9a-f-]{36})`)
 )
 
@@ -244,11 +245,30 @@ func ownConnector(mine map[string][]string, tunnelID, connectorID string) bool {
 	return false
 }
 
+// whyStopped turns the last line cloudflared wrote before it gave up into the
+// share's error. Kiri's window shows about 120 characters of it.
+func whyStopped(last string) error {
+	if strings.Contains(last, "status 429") {
+		return errors.New("Cloudflare is refusing new Quick tunnels for now (too many requests); try later, or use a Named tunnel")
+	}
+	if last == "" {
+		return errors.New("cloudflared stopped before the tunnel was up (see Activity for its log)")
+	}
+	text := []rune(strings.TrimSpace(logPrefix.ReplaceAllString(last, "")))
+	if len(text) > 300 {
+		text = append(text[:300], '…')
+	}
+	return errors.New("cloudflared: " + string(text))
+}
+
+// cloudflared is the program's path; tests put their own in its place.
+var cloudflared = "/usr/local/bin/cloudflared"
+
 // runConnector starts cloudflared and waits until it has a connection to
 // Cloudflare's edge (and, for Quick tunnels, its address). It also returns the
 // connector id cloudflared says it generated.
 func runConnector(args []string, env []string, wantQuick bool, wait time.Duration) (*exec.Cmd, chan struct{}, string, string, error) {
-	cmd := exec.Command("/usr/local/bin/cloudflared", args...)
+	cmd := exec.Command(cloudflared, args...)
 	cmd.Env = append([]string{"HOME=/tmp", "TUNNEL_TRANSPORT_PROTOCOL=auto"}, env...)
 	pr, pw := io.Pipe()
 	cmd.Stderr = pw
@@ -261,11 +281,17 @@ func runConnector(args []string, env []string, wantQuick bool, wait time.Duratio
 	found := make(chan string, 4)
 	up := make(chan struct{}, 1)
 	ids := make(chan string, 1)
+	last := ""                  // the last line that isn't plain information; read once `read` is closed
+	read := make(chan struct{}) // closed when cloudflared's output has been read to its end
 	go func() {
+		defer close(read)
 		sc := bufio.NewScanner(pr)
 		for sc.Scan() {
 			line := sc.Text()
 			logf("cloudflared: %s", line)
+			if strings.TrimSpace(line) != "" && !strings.Contains(line, " INF ") && !strings.HasPrefix(line, "See 'cloudflared") {
+				last = line
+			}
 			if u := quickURL.FindString(line); u != "" && !strings.Contains(line, "api.trycloudflare.com") {
 				select {
 				case found <- u:
@@ -306,7 +332,8 @@ func runConnector(args []string, env []string, wantQuick bool, wait time.Duratio
 		case <-up:
 			isUp = true
 		case <-done:
-			return nil, nil, "", "", errors.New("cloudflared stopped before the tunnel was up (see Activity for its log)")
+			<-read
+			return nil, nil, "", "", whyStopped(last)
 		case <-deadline:
 			stopCmd(cmd, done)
 			return nil, nil, "", "", errors.New("cloudflared didn't connect to Cloudflare in time")
