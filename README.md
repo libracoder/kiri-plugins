@@ -2,14 +2,14 @@
 
 Official WebAssembly plugins for [Kiri](https://runkiri.com), built with [`kiri-plugin-sdk`](https://crates.io/crates/kiri-plugin-sdk).
 
-| Plugin | Category | Network | Description |
-| --- | --- | --- | --- |
-| [`cloudflare-tunnel`](./cloudflare-tunnel) | Sharing | HTTPS | Publish container ports over a Cloudflare Tunnel from Kiri's Share menu. |
-| [`container-radar`](./container-radar) | Observability | Offline | Live container overview, port exposure, and health inspection. |
-| [`coolify-deploy`](./coolify-deploy) | Deploy | HTTPS | Deploy local Compose projects to your self-hosted Coolify instance. |
-| [`hub-limit`](./hub-limit) | Policy | Offline | Pre-pull check warning on Docker Hub anonymous rate limits. |
-| [`kafka-ui`](./kafka-ui) | Data & Queues | Offline | Inspect Kafka topics and consumer lag natively inside Kiri. |
-| [`trivy-scan`](./trivy-scan) | Security | Offline | Scan local images for CVEs and warn before risky runs. |
+| Plugin | Status | Category | Network | Description |
+| --- | --- | --- | --- | --- |
+| [`cloudflare-tunnel`](./cloudflare-tunnel) | **Shipped** · [v0.3.0](https://runkiri.com/plugins/) | Sharing | HTTPS | Publish container ports over a Cloudflare Tunnel from Kiri's Share menu. |
+| [`container-radar`](./container-radar) | Not shipped yet | Observability | Offline | Live container overview, port exposure, and health inspection. |
+| [`coolify-deploy`](./coolify-deploy) | Not shipped yet | Deploy | HTTPS | Deploy local Compose projects to your self-hosted Coolify instance. |
+| [`hub-limit`](./hub-limit) | Not shipped yet | Policy | Offline | Pre-pull check warning on Docker Hub anonymous rate limits. |
+| [`kafka-ui`](./kafka-ui) | Not shipped yet | Data & Queues | Offline | Inspect Kafka topics and consumer lag natively inside Kiri. |
+| [`trivy-scan`](./trivy-scan) | Not shipped yet | Security | Offline | Scan local images for CVEs and warn before risky runs. |
 
 ## Build & install locally
 
