@@ -29,3 +29,7 @@ kiri plugin pack ./hub-limit --key ~/.config/kiri/publisher.key
 ```
 
 Documentation: https://developer.runkiri.com/plugins/
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE). Product names and logos belong to their owners.
