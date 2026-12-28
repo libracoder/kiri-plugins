@@ -1,6 +1,10 @@
 # Kiri Plugins
 
-Official WebAssembly plugins for [Kiri](https://runkiri.com), built with [`kiri-plugin-sdk`](https://crates.io/crates/kiri-plugin-sdk).
+Official plugins across the [Kiri](https://runkiri.com) ecosystem: **Kiri Runtime** (container runtime) and **Kiri Deck** (Kubernetes desktop app). Browse all signed `.kpkg` bundles in the [Plugin Directory](https://runkiri.com/plugins/).
+
+## Kiri Runtime
+
+WebAssembly and container plugins for [Kiri Runtime](https://runkiri.com/runtime/), built with [`kiri-plugin-sdk`](https://crates.io/crates/kiri-plugin-sdk).
 
 | Plugin | Status | Category | Network | Description |
 | --- | --- | --- | --- | --- |
@@ -11,7 +15,15 @@ Official WebAssembly plugins for [Kiri](https://runkiri.com), built with [`kiri-
 | [`kafka-ui`](./kafka-ui) | Not shipped yet | Data & Queues | Offline | Inspect Kafka topics and consumer lag natively inside Kiri. |
 | [`trivy-scan`](./trivy-scan) | Not shipped yet | Security | Offline | Scan local images for CVEs and warn before risky runs. |
 
-## Build & install locally
+## Kiri Deck
+
+Manifest and WebAssembly plugins for [Kiri Deck](https://runkiri.com/deck/plugins/).
+
+| Plugin | Status | Category | Network | Description |
+| --- | --- | --- | --- | --- |
+| [`deck/kiri-share`](./deck/kiri-share) | **Shipped** · [v1.0.0](https://runkiri.com/deck/plugins/) | Sharing | HTTPS | Adds the Connect column on Pods and Services and Share controls on port forwards via Kiri Cloud (`*.runkiri.cloud`). |
+
+## Build & install locally (Kiri Runtime)
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -26,6 +38,12 @@ kiri plugin install .
 ```sh
 kiri plugin keygen
 kiri plugin pack ./hub-limit --key ~/.config/kiri/publisher.key
+```
+
+For Kiri Deck plugins (stored under `deck/`), pack and sign with `kiri-deck-core`:
+
+```sh
+cargo run -p kiri-deck-core --example pack_plugin -- ./deck/kiri-share ./kiri-share-1.0.0.kpkg ~/.config/kiri/publisher.key
 ```
 
 Documentation: https://developer.runkiri.com/plugins/
