@@ -1,0 +1,15 @@
+name = "kiri-share"
+title = "Kiri Share"
+version = "1.0.0"
+publisher = "kiri"
+description = "Adds the Connect column to Pods and Services and Share controls on port forwards to expose web ports publicly via Kiri Cloud (*.runkiri.cloud)."
+api = "1"
+homepage = "https://runkiri.com/"
+
+[needs]
+share = true
+
+[adds]
+share = [
+  { name = "kiri-share", label = "Kiri Share", driver = "kiri-cli", protocols = ["http"] },
+]
